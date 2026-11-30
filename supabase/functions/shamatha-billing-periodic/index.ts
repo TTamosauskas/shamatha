@@ -69,8 +69,15 @@ Deno.serve(async req=>{
       });
     }));
     const failed=checked.filter(x=>x.status==='rejected').length;
-    if(failed)console.error('billing periodic reconciliation failures',failed,
-      'of',checked.length,'slot',Math.floor(Date.now()/QUARTER_HOUR_MS));
+    if(failed){
+      const reasons=checked.filter(x=>x.status==='rejected').map(x=>{
+        const value=String(x.reason?.message||'UNKNOWN');
+        return /^[A-Z0-9_]{1,100}$/.test(value)?value:'UNKNOWN';
+      });
+      console.error('billing periodic reconciliation failures',failed,
+        'of',checked.length,'slot',Math.floor(Date.now()/QUARTER_HOUR_MS),
+        'reasons',JSON.stringify(reasons));
+    }
     return json({checked:checked.length-failed,failed,total:count,
       remainingApprox:Math.max(0,count-checked.length)},failed?503:200);
   }catch(error){
