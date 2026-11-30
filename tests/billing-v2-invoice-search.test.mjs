@@ -1,0 +1,17 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readSubscriptionInvoices} from '../supabase/functions/_shared/mp-live-invoice-search.mjs';
+const id='0123456789abcdef0123456789abcdef';
+const other='abcdef0123456789abcdef0123456789';
+const page=(results,total=results.length,offset=0)=>({results,paging:{total,offset}});
+const bad=()=>Object.assign(Error('bad request'),{providerStatus:400});
+const invoice=(n,preapproval_id=id)=>({id:n,preapproval_id});
+test('exact search returns invoices',async()=>assert.equal((await readSubscriptionInvoices({get:async()=>page([invoice(1)]),subscriptionId:id})).results.length,1));
+test('on HTTP 400 retry exact without pagination',async()=>{const paths=[];const out=await readSubscriptionInvoices({subscriptionId:id,get:async path=>{paths.push(path);if(path.includes('limit='))throw bad();return page([invoice(1)]);}});assert.equal(out.results.length,1);assert.equal(paths.length,2);});
+test('payer filter fallback retains only exact subscription',async()=>{const out=await readSubscriptionInvoices({subscriptionId:id,payerId:42,get:async path=>{if(path.includes('preapproval_id='))throw bad();return page([invoice(1),invoice(2,other)]);}});assert.deepEqual(out.results,[invoice(1)]);});
+test('all HTTP 400 responses remain an error, not an empty history',async()=>await assert.rejects(readSubscriptionInvoices({subscriptionId:id,payerId:42,get:async()=>{throw bad();}})));
+test('401 never triggers alternate queries',async()=>{let count=0;await assert.rejects(readSubscriptionInvoices({subscriptionId:id,payerId:42,get:async()=>{count++;throw Object.assign(Error('unauthorized'),{providerStatus:401});}}));assert.equal(count,1);});
+test('exact query with unrelated subscription is rejected',async()=>await assert.rejects(readSubscriptionInvoices({subscriptionId:id,get:async()=>page([invoice(1,other)])}),/INVOICE_SUBSCRIPTION_MISMATCH/));
+test('missing association is rejected',async()=>await assert.rejects(readSubscriptionInvoices({subscriptionId:id,get:async()=>page([{id:1}])}),/INVOICE_SUBSCRIPTION_MISSING/));
+test('known charges plus empty history is rejected',async()=>await assert.rejects(readSubscriptionInvoices({subscriptionId:id,chargedQuantity:1,get:async()=>page([])}),/INVOICE_HISTORY_CONTRADICTS_SUBSCRIPTION/));
+test('truncated history stays rejected',async()=>await assert.rejects(readSubscriptionInvoices({subscriptionId:id,get:async()=>page([],1)}),/INVOICE_PAGINATION_TRUNCATED/));
