@@ -33,6 +33,11 @@ export async function readSubscriptionInvoices({get,subscriptionId,payerId,charg
     // an empty result, even if a provider query succeeded.
     if(Number(chargedQuantity)>0&&!matching.length)
       throw Error('INVOICE_HISTORY_CONTRADICTS_SUBSCRIPTION');
+    // An empty alternate payer history is not evidence of nonpayment when
+    // the subscription has no explicit provider charge count.
+    const explicitZero=chargedQuantity===0||chargedQuantity==='0';
+    if(byPayer&&!matching.length&&!explicitZero)
+      throw Error('INVOICE_ALTERNATE_EMPTY_UNVERIFIED');
     return {results:matching,paging:{total:matching.length,offset:0,limit:matching.length}};
   }
   throw Error('INVOICE_SEARCH_UNAVAILABLE');
