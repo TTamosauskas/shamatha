@@ -121,7 +121,9 @@ test('server reconciler verifies each payment by provider ID',()=>{
   assert.match(reconcile,/reconcileLiveStudent/);
   assert.match(core,/\/v1\/payments\//);
   assert.match(core,/verifyLiveMonthlyPayments/);
-  assert.match(core,/collectAuthorizedInvoicePages/);
+  assert.match(core,/readSubscriptionInvoices/);
+  const invoiceSearch=read('supabase/functions/_shared/mp-live-invoice-search.mjs');
+  assert.match(invoiceSearch,/collectAuthorizedInvoicePages/);
   assert.match(core,/currentCycleCandidatePaymentIds/);
 });
 test('batch reconciliation is secret-authenticated, independently gated and has a rotating scan',()=>{
