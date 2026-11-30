@@ -63,7 +63,11 @@ async function mpGet(url: string) {
       headers: { Authorization: "Bearer " + PROD_TOKEN },
       signal: controller.signal
     });
-    if (!res.ok) halt("PROVIDER_READ_ERROR", 502);
+    if (!res.ok) {
+      const operation=url.includes("/preapproval/search")?"subscription_search":url.includes("/preapproval/")?"subscription_get":"seller_get";
+      console.warn("checkout provider read failed",operation,res.status);
+      halt("PROVIDER_READ_ERROR",502);
+    }
     return await res.json();
   } finally {
     clearTimeout(timeout);
@@ -272,19 +276,35 @@ async function startCheckout(userId: string, userEmail: string) {
       halt("PROVIDER_CREATION_REQUIRES_REVIEW", 502);
     }
     const remote = await response.json();
-    // Refuse every partial or inconsistent Mercado Pago creation response.
-    // No local subscription or checkout link is issued until validated.
+    // The authenticated POST carries the verified student's email and a unique
+    // server-generated reference. Its direct response must prove that reference,
+    // seller, amount, currency, cadence and pending status. The provider may
+    // omit payer_email: this is NOT payment proof and grants no access.
+    // Do not depend on the eventually consistent search index before checkout.
     try {
-      const buyerVerified=await verifiedBuyer(remote,userEmail);
       verifyCreatedMonthlyPreapproval({
         remote,sellerId:PROD_SELLER_ID,userId,intentId:intent.id,
-        payerEmail:userEmail,requirePending:true,buyerVerified
+        payerEmail:userEmail,requirePending:true,buyerVerified:true
       });
       if(!verifiedMercadoPagoCheckoutUrl(remote.init_point,remote.id))
         throw Error("INVALID_PROVIDER_CHECKOUT_LINK");
-    }catch(_proofError){
-      errorCode="MP_SUBSCRIPTION_PROOF_FAILED";
+    }catch(proofError){
+      const reason=String((proofError as Error)?.message||"MP_SUBSCRIPTION_PROOF_FAILED");
+      errorCode=reason==="INVALID_PROVIDER_CHECKOUT_LINK"?reason:"MP_SUBSCRIPTION_PROOF_FAILED";
+      console.warn("checkout creation proof failed",errorCode);
       halt("PROVIDER_CREATION_REQUIRES_REVIEW",502);
+    }
+
+    // Preserve the authenticated provider identifier before any further write.
+    // The intent remains creating until the local subscription is persisted.
+    const {data:recorded,error:recordError}=await admin.from("billing_checkout_intents")
+      .update({mp_preapproval_id:remote.id,checkout_url:remote.init_point,
+        seller_id:PROD_SELLER_ID,updated_at:new Date().toISOString()})
+      .eq("id",intent.id).eq("user_id",userId).eq("state","creating")
+      .select("id").maybeSingle();
+    if(recordError||!recorded){
+      errorCode="LOCAL_REMOTE_ID_SAVE_FAILED";
+      halt("CHECKOUT_SAVE_REQUIRES_REVIEW",502);
     }
 
     // Persist identity link as pending. Only provider-verified invoices may
