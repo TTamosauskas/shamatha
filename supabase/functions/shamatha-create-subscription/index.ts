@@ -1,7 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.49.10";
 import { checkStudentCheckoutGate, priorSubscriptionCheckoutGate } from "../_shared/student-checkout-gates.mjs";
-import { verifyCreatedMonthlyPreapproval, verifiedMercadoPagoCheckoutUrl } from "../_shared/mp-live-checkout-proof.mjs";
+import { verifyCreatedMonthlyPreapproval, verifiedMercadoPagoCheckoutUrl, verifyFreshPendingCheckoutResponse } from "../_shared/mp-live-checkout-proof.mjs";
 import { verifyProviderBuyer } from "../_shared/mp-live-buyer-proof.mjs";
 import { recoverExistingPendingPreapproval } from "../_shared/mp-live-recover-pending.mjs";
 
@@ -126,7 +126,9 @@ async function resumeExisting(intent: {
       payerEmail:userEmail,requirePending:false,buyerVerified
     });
     if(proof.id!==intent.mp_preapproval_id ||
-       (remote.init_point&&remote.init_point!==intent.checkout_url))
+       (remote.status==="pending"&&
+        (!verifiedMercadoPagoCheckoutUrl(remote.init_point,proof.id)||
+         remote.init_point!==intent.checkout_url)))
       halt("EXISTING_CHECKOUT_NEEDS_REVIEW",409);
   }catch(_error){halt("EXISTING_CHECKOUT_NEEDS_REVIEW",409);}
   if (remote.status !== "pending") {
@@ -167,11 +169,15 @@ async function recoverExistingReview(intent: {
     .select("id,user_id,mp_preapproval_id,provider_status,paid_through")
     .eq("user_id",userId).eq("environment","production").limit(101);
   if(subsError)halt("SUBSCRIPTIONS_READ_FAILED",503);
-  if((subs||[]).some(x=>x.mp_preapproval_id!==recovered.id)){
-    // No unverified parallel recurring contract may be linked.
+  if(intent.mp_preapproval_id&&intent.mp_preapproval_id!==recovered.id)
+    halt("RECOVERY_PROVIDER_ID_CHANGED",409);
+  const previous=(subs||[]).filter(x=>x.mp_preapproval_id!==recovered.id);
+  if(!priorSubscriptionCheckoutGate(previous).allowed){
+    // Previous cancelled, expired contracts are allowed; any live or paid
+    // overlapping contract remains a hard stop.
     halt("RECOVERY_PRIOR_SUBSCRIPTION_REQUIRES_REVIEW",409);
   }
-  if(!(subs||[]).length){
+  if(!(subs||[]).some(x=>x.mp_preapproval_id===recovered.id)){
     const {error:insertError}=await admin.from("billing_subscriptions").insert({
       user_id:userId,environment:"production",
       mp_preapproval_id:recovered.id,provider_status:"pending",
@@ -282,12 +288,9 @@ async function startCheckout(userId: string, userEmail: string) {
     // omit payer_email: this is NOT payment proof and grants no access.
     // Do not depend on the eventually consistent search index before checkout.
     try {
-      verifyCreatedMonthlyPreapproval({
-        remote,sellerId:PROD_SELLER_ID,userId,intentId:intent.id,
-        payerEmail:userEmail,requirePending:true,buyerVerified:true
+      verifyFreshPendingCheckoutResponse({
+        remote,sellerId:PROD_SELLER_ID,userId,intentId:intent.id,payerEmail:userEmail
       });
-      if(!verifiedMercadoPagoCheckoutUrl(remote.init_point,remote.id))
-        throw Error("INVALID_PROVIDER_CHECKOUT_LINK");
     }catch(proofError){
       const reason=String((proofError as Error)?.message||"MP_SUBSCRIPTION_PROOF_FAILED");
       errorCode=reason==="INVALID_PROVIDER_CHECKOUT_LINK"?reason:"MP_SUBSCRIPTION_PROOF_FAILED";
