@@ -62,9 +62,16 @@ test('live checkout validates provider seller, owner, monthly value and exact pa
   assert.match(proof,/searchParams\.get\('preapproval_id'\)/);
   const createdResponseAt=checkout.indexOf('const remote = await response.json()');
   assert.ok(createdResponseAt>0);
-  const verifiedAt=checkout.indexOf('verifyCreatedMonthlyPreapproval({',createdResponseAt);
+  const verifiedAt=checkout.indexOf('verifyFreshPendingCheckoutResponse({',createdResponseAt);
+  const recordedAt=checkout.indexOf('const {data:recorded,error:recordError}',createdResponseAt);
   const insertedAt=checkout.indexOf('billing_subscriptions").insert({',createdResponseAt);
-  assert.ok(verifiedAt>createdResponseAt && insertedAt>verifiedAt);
+  const freshProof=proof.slice(proof.indexOf('export function verifyFreshPendingCheckoutResponse'));
+  assert.match(freshProof,/verifyCreatedMonthlyPreapproval\(\{/);
+  assert.match(freshProof,/requirePending:true/);
+  assert.match(freshProof,/verifiedMercadoPagoCheckoutUrl\(remote\.init_point,proof\.id\)/);
+  assert.ok(verifiedAt>createdResponseAt && recordedAt>verifiedAt && insertedAt>recordedAt);
+  const creation=checkout.slice(createdResponseAt,insertedAt);
+  assert.doesNotMatch(creation,/await verifiedBuyer\(/);
 });
 test('prepared public checkout still enforces three private kill switches before side effects',()=>{
   assert.match(checkout,/const PRELAUNCH_CHECKOUT_LOCKED = false/);
@@ -114,7 +121,9 @@ test('server reconciler verifies each payment by provider ID',()=>{
   assert.match(reconcile,/reconcileLiveStudent/);
   assert.match(core,/\/v1\/payments\//);
   assert.match(core,/verifyLiveMonthlyPayments/);
-  assert.match(core,/collectAuthorizedInvoicePages/);
+  assert.match(core,/readSubscriptionInvoices/);
+  const invoiceSearch=read('supabase/functions/_shared/mp-live-invoice-search.mjs');
+  assert.match(invoiceSearch,/collectAuthorizedInvoicePages/);
   assert.match(core,/currentCycleCandidatePaymentIds/);
 });
 test('batch reconciliation is secret-authenticated, independently gated and has a rotating scan',()=>{
