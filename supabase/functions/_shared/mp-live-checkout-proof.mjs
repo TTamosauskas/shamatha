@@ -39,3 +39,18 @@ export function verifyCreatedMonthlyPreapproval({
   }
   return {id:remote.id,status:remote.status};
 }
+
+/**
+ * Only for the direct authenticated response to a NEW server-originated
+ * pending preapproval POST. The caller supplied the authenticated payer
+ * email and unique intent reference. No financial entitlement is proved.
+ * Missing email is tolerated only here; an explicit mismatch still fails.
+ */
+export function verifyFreshPendingCheckoutResponse({remote,sellerId,userId,intentId,payerEmail}={}) {
+  const proof=verifyCreatedMonthlyPreapproval({
+    remote,sellerId,userId,intentId,payerEmail,requirePending:true,buyerVerified:true
+  });
+  if(!verifiedMercadoPagoCheckoutUrl(remote.init_point,proof.id))
+    throw Error('INVALID_PROVIDER_CHECKOUT_LINK');
+  return {id:proof.id,checkoutUrl:remote.init_point,status:proof.status};
+}
