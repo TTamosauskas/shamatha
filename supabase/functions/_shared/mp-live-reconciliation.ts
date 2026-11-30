@@ -1,5 +1,6 @@
 import { verifyLiveMonthlyPayments } from "./mp-live-monthly-evidence.mjs";
-import { collectAuthorizedInvoicePages, currentCycleCandidatePaymentIds } from "./mp-live-invoice-pages.mjs";
+import { currentCycleCandidatePaymentIds } from "./mp-live-invoice-pages.mjs";
+import { readSubscriptionInvoices } from "./mp-live-invoice-search.mjs";
 import { verifyProviderBuyer } from "./mp-live-buyer-proof.mjs";
 
 /**
@@ -19,9 +20,25 @@ export async function reconcileLiveStudent({sb,userId,email,token,seller,nowMs=D
     try{
       const res=await fetch('https://api.mercadopago.com'+path,{
         signal:controller.signal,
-        headers:{Authorization:'Bearer '+token,Accept:'application/json'}
+        headers:{Authorization:'Bearer '+token,Accept:'application/json','Content-Type':'application/json'}
       });
-      if(!res.ok)stop('MERCADOPAGO_READ_FAILED',502);
+      if(!res.ok){
+        const operation=path.startsWith('/authorized_payments/search')?'invoice_search':
+          path.startsWith('/preapproval/search')?'buyer_search':
+          path.startsWith('/preapproval/')?'subscription_get':'payment_get';
+        // Do not log the request URL, payer email, token, or raw provider body.
+        let reason='unknown';
+        if(operation==='invoice_search'&&res.status===400){
+          const body=await res.json().catch(()=>null);
+          const message=String(body?.message||'').toLowerCase();
+          if(message.includes('wrong parameters'))reason='wrong_parameters';
+          else if(message.includes('invalid preapproval'))reason='invalid_preapproval';
+          else if(message.includes('not authorized'))reason='not_authorized';
+          else if(message.includes('not found'))reason='not_found';
+        }
+        console.warn('billing provider read failed',operation,res.status,reason);
+        throw Object.assign(new Error('MERCADOPAGO_READ_FAILED'),{status:502,providerStatus:res.status});
+      }
       return await res.json();
     }finally{clearTimeout(timeout);}
   };
@@ -70,10 +87,9 @@ export async function reconcileLiveStudent({sb,userId,email,token,seller,nowMs=D
     fetchPage:({payerEmail,offset,limit})=>get('/preapproval/search?payer_email='+
       encodeURIComponent(payerEmail)+'&limit='+limit+'&offset='+offset)
   });
-  const invoiceSearch=await collectAuthorizedInvoicePages({
-    getPage:({limit,offset})=>get('/authorized_payments/search?preapproval_id='+
-      encodeURIComponent(sub.mp_preapproval_id)+'&limit='+limit+'&offset='+offset),
-    maxInvoices:240,pageSize:20
+  const invoiceSearch=await readSubscriptionInvoices({
+    get,subscriptionId:sub.mp_preapproval_id,payerId:remote.payer_id,
+    chargedQuantity:remote.summarized?.charged_quantity
   });
   const paymentIds=currentCycleCandidatePaymentIds(invoiceSearch.results,nowMs);
   const paymentsById={};
